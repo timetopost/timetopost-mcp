@@ -40,6 +40,10 @@ const dmLinkTagsInput = z
   .strict()
   .optional()
   .describe('Farm tags for the tracked go short link (https://go.<product>/<slug>)');
+const LABELS_DESCRIPTION =
+  'Optional labels on the post, such as format or episode. Keys: a-z, 0-9 and _, 2 to 40 characters, starting with a letter; 30 keys max. Values: text (200 characters max), a number or true/false. No secrets. Group results with get_analytics_by_meta group_by=label.<key>.';
+const labelsInput = z.record(z.union([z.string().max(200), z.number(), z.boolean()]));
+
 const dmFunnelInput = z
   .object({
     keywords: z.array(z.string().min(1).max(64)).min(1).max(20).describe('Comment keywords, e.g. ["CHECKLIST"]; case, width and apostrophes are ignored'),
@@ -112,6 +116,7 @@ const CONNECT_PROVIDERS = [
   'linkedin', 'linkedin_page',
   'reddit',
   'threads',
+  'hashnode',
 ] as const;
 
 const connectAppBaseUrl = () =>
@@ -167,6 +172,8 @@ export const TOOL_CAPABILITIES: Record<string, 'read' | 'draft' | 'publish'> = {
   prepare_media_upload: 'draft',
   finalize_media_upload: 'draft',
   schedule_post: 'draft',
+  check_post: 'read',
+  create_trial_batch: 'draft',
   publish_post: 'publish',
   update_post: 'publish',
   cancel_post: 'draft',
@@ -241,6 +248,9 @@ export const TOOL_CAPABILITIES: Record<string, 'read' | 'draft' | 'publish'> = {
   add_reaction_clip: 'draft',
   create_reaction_video: 'draft',
   get_reaction_video: 'read',
+  research_app: 'draft',
+  analyze_app_strategy: 'read',
+  copy_app_strategy: 'draft',
   get_test_settings: 'read',
   set_test_settings: 'draft',
   create_test_from_url: 'draft',
@@ -302,6 +312,8 @@ export const TOOL_ANNOTATIONS: Record<keyof typeof TOOL_CAPABILITIES, ToolAnnota
   prepare_media_upload: { title: 'Prepare Media Upload', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   finalize_media_upload: { title: 'Finalize Media Upload', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   schedule_post: { title: 'Schedule Post', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  check_post: { title: 'Check Post', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  create_trial_batch: { title: 'Create Trial Reel Batch', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   publish_post: { title: 'Publish Post', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   update_post: { title: 'Update / Reschedule Post', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   cancel_post: { title: 'Cancel Post', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
@@ -376,6 +388,9 @@ export const TOOL_ANNOTATIONS: Record<keyof typeof TOOL_CAPABILITIES, ToolAnnota
   add_reaction_clip: { title: 'Add Reaction Clip', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   create_reaction_video: { title: 'Create Reaction Video', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   get_reaction_video: { title: 'Get Reaction Video', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  research_app: { title: 'Research App', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  analyze_app_strategy: { title: 'Analyze App Strategy', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  copy_app_strategy: { title: 'Copy App Strategy', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   get_test_settings: { title: 'Get Test Settings', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   set_test_settings: { title: 'Set Test Settings', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   create_test_from_url: { title: 'Create Test From URL', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -391,7 +406,7 @@ export const TOOL_ANNOTATIONS: Record<keyof typeof TOOL_CAPABILITIES, ToolAnnota
  * calls, which permission tier the call needs and what a 403 will mean.
  */
 export function capabilityNote(name: string): string {
-  if (name === 'schedule_post') {
+  if (name === 'schedule_post' || name === 'create_trial_batch') {
     return 'CAPABILITY: `draft` when scheduledAt is omitted (creates a DRAFT that never goes out on its own); `publish` when scheduledAt is set, because the scheduler will push it to a live audience. A draft-scoped token that passes scheduledAt gets a 403, drop scheduledAt and hand the draft to a human.';
   }
   const cap = TOOL_CAPABILITIES[name] ?? 'read';
@@ -726,15 +741,17 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
         warmed_up: z.boolean().optional().describe('Only posts sent to an account that was warmed up (true) or not (false) at publish (farm pack workspaces)'),
         account_meta: z.record(z.string()).optional().describe('Any account detail field = value at publish, e.g. {"product": "clef"}. Custom keys as "custom.<key>"'),
         include_targets: z.boolean().optional().describe('Add targets to each post without filtering'),
+        trial: z.boolean().optional().describe('true: only Instagram trial reels, as recorded at post time'),
       },
     },
-    async ({ status, account_role, device_type, warmed_up, account_meta, include_targets }, extra) => {
+    async ({ status, account_role, device_type, warmed_up, account_meta, include_targets, trial }, extra) => {
       const q = new URLSearchParams();
       if (account_role) q.set('account_role', account_role);
       if (device_type) q.set('device_type', device_type);
       if (typeof warmed_up === 'boolean') q.set('warmed_up', String(warmed_up));
       for (const [k, v] of Object.entries(account_meta ?? {})) q.set(`account_meta.${k}`, v);
       if (include_targets) q.set('include', 'targets');
+      if (trial) q.set('trial', 'true');
       const result = await api(extra).get('/api/posts' + (q.toString() ? `?${q.toString()}` : ''));
       if (status && result.ok && result.data && typeof result.data === 'object') {
         const posts = (result.data as { posts?: any[] }).posts ?? [];
@@ -873,7 +890,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
     {
       title: 'Analytics by account details',
       description:
-        'Compare post results by account details. Groups published posts (one row per account a post went to) by 1 or 2 fields of the account details pinned at publish, and returns per group n (posts with metrics), accounts, avg, median and sum of one metric. group_by accepts account detail fields from list_account_meta_fields, warmed_up (farm pack workspaces), provider, account (handle) custom.<key>, and test_id, variant, model (post testMeta; adds totals of posts, views, engagement, link clicks per group). Missing values are grouped as "not set". Default range: the last 90 days, 5,000 posts max. Example: group_by "device_type,warmed_up", metric "views".',
+        'Compare post results by account details. Groups published posts (one row per account a post went to) by 1 or 2 fields of the account details pinned at publish, and returns per group n (posts with metrics), accounts, avg, median and sum of one metric. group_by accepts account detail fields from list_account_meta_fields, warmed_up (farm pack workspaces), provider, account (handle), custom.<key>, label.<key> (post labels), and test_id, variant, model (post testMeta; adds totals of posts, views, engagement, link clicks per group). Missing values are grouped as "not set". Default range: the last 90 days, 5,000 posts max. Example: group_by "device_type,warmed_up", metric "views".',
       inputSchema: {
         group_by: z.string().describe('1 or 2 fields, comma separated, e.g. "role" or "device_type,warmed_up"'),
         metric: z
@@ -1115,7 +1132,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
       inputSchema: z.object({
         content: z.string().describe('Post text/caption. For an X Article, this must exactly match platformData.twitter.article.markdown.'),
         platforms: z.array(z.string()).min(1).describe('Target platform provider keys, including kick for own-channel chat'),
-        accountIds: z.array(z.string().min(1)).min(1).optional().describe('Explicit integration ids from list_integrations. Kick and Dribbble each require exactly one selected account of that provider.'),
+        accountIds: z.array(z.string().min(1)).min(1).optional().describe('Explicit integration ids (`id` from list_integrations, or `integration_id` from list_accounts). Kick and Dribbble each require exactly one selected account of that provider.'),
         collection: z.string().min(1).optional().describe('Named group of accounts; Kick still requires its explicit accountIds selection.'),
         allAccounts: z.boolean().optional().describe('Explicit fan-out for supported providers; never replaces the required Kick account selection.'),
         scheduledAt: z
@@ -1131,9 +1148,19 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
           .describe('X/Twitter thread: tweets 2..N published as chained replies to content'),
         firstComment: firstCommentInput.optional().describe(FIRST_COMMENT_DESCRIPTION),
         dmFunnel: dmFunnelInput.optional().describe(DM_FUNNEL_DESCRIPTION),
+        labels: labelsInput.optional().describe(LABELS_DESCRIPTION),
         platformData: z
           .object({
-            twitter: z.object({ article: z.object({ title: z.string().trim().min(1).describe('Required X Article title.'), markdown: z.string().min(1).describe('Required Markdown body, preserved as an X DraftJS markdown entity; maximum 10,000 weighted characters.'), coverImageUrl: z.string().url().optional().describe('Optional cover image URL; include this same URL in mediaUrls.') }).strict().optional().describe('X Article options. Schedule using scheduledAt; Articles publish when due. X Articles must be the only target platform.') }).strict().optional(),
+            hashnode: z.object({
+              title: z.string().trim().min(1),
+              tags: z.array(z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)).max(15).optional(),
+              originalArticleURL: z.string().url().optional(),
+              isDelisted: z.boolean().optional(),
+            }).strict().optional().describe('Hashnode requires an owned Pro publication. Content is Markdown; title is required. No attachments or thread.'),
+            twitter: z.object({
+              replyToTweetId: z.string().regex(/^[0-9]{1,19}$/).optional().describe('Parent X post ID for one reply. X only, exactly one explicit accountIds entry, no Article or thread. Omit scheduledAt for human review. Self-service API replies require the parent author to mention the replying account or quote its post; Enterprise differs. A rejected reply never becomes a standalone post.'),
+              article: z.object({ title: z.string().trim().min(1).describe('Required X Article title.'), markdown: z.string().min(1).describe('Required Markdown body, preserved as an X DraftJS markdown entity; maximum 10,000 weighted characters.'), coverImageUrl: z.string().url().optional().describe('Optional cover image URL; include this same URL in mediaUrls.') }).strict().optional().describe('X Article options. Schedule using scheduledAt; Articles publish when due. X Articles must be the only target platform.'),
+            }).strict().optional(),
             listmonk: z.object({
               subject: z.string().trim().min(1).max(998).regex(/^[^\r\n]+$/),
               contentType: z.enum(['plain', 'html']).default('plain'),
@@ -1143,7 +1170,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
             pixelfed: z.object({ visibility: z.enum(['private', 'unlisted', 'public']).optional() }).strict().optional().describe('Defaults to public. Pixelfed posts need 1 to 4 images.'),
             lemmy: z.object({ integrationId: z.string().min(1), communityId: z.number().int().positive(), title: z.string().min(1).max(200), url: z.string().url().optional() }).strict().optional(),
             twitch: z.object({ integrationId: z.string().min(1), broadcasterId: z.string().regex(/^\d+$/), sharedChatAcknowledged: z.literal(true) }).strict().describe('Own-channel text chat, maximum 500 characters; no attachments or threads. Acknowledge that user-token messages reach every Shared Chat session channel.').optional(),
-            instagram: z.object({ isStory: z.boolean().optional(), isTrialReel: z.boolean().optional(), trialGraduation: z.enum(['MANUAL', 'SS_PERFORMANCE']).optional(), variantOf: z.string().trim().min(1).max(120).optional(), variantChanges: z.array(z.enum(['text_position', 'hook', 'audio'])).max(3).optional() }).strict().optional().describe('Instagram options. isStory=true posts as a Story: exactly one image or video, no caption, no first comment, no DM funnel. isTrialReel=true posts a trial reel (shown to non-followers first; exactly one video; trialGraduation MANUAL by default or SS_PERFORMANCE). The API cannot report trial status later, so it is recorded at post time. variantOf = id of the original post and variantChanges (text_position|hook|audio) feed the UGC variants comparison.'),
+            instagram: z.object({ isStory: z.boolean().optional(), isTrialReel: z.boolean().optional(), trialGraduation: z.enum(['MANUAL', 'SS_PERFORMANCE']).optional(), variantOf: z.string().trim().min(1).max(120).optional(), variantChanges: z.array(z.enum(['text_position', 'hook', 'audio'])).max(3).optional() }).strict().optional().describe('Instagram options. isStory=true posts as a Story: exactly one image or video, no caption, no first comment, no DM funnel. isTrialReel=true posts a trial reel (shown to non-followers first; exactly one video; trialGraduation MANUAL by default or SS_PERFORMANCE). The API cannot report trial status later, so it is recorded at post time (list_posts trial=true, get_post_metrics trial). Instagram has no API to graduate a trial reel: with MANUAL a person graduates it in the Instagram app, so use SS_PERFORMANCE for automatic runs. variantOf = id of the original post and variantChanges (text_position|hook|audio) feed the UGC variants comparison.'),
             youtube: z.object({ privacyStatus: z.enum(['private', 'unlisted', 'public']).optional().describe('Defaults to private.'), short: z.boolean().optional().describe('Publish as a YouTube Short: vertical or square video, at most 3 minutes.'), title: z.string().trim().max(100).optional().describe('Optional; defaults to the first line of content, max 100 chars.') }).strict().optional().describe('YouTube options. short=true publishes a Short; #Shorts is appended to the description if missing.'),
             slack: z.object({ integrationId: z.string().min(1), channelId: z.string().regex(/^[CG][A-Z0-9]{8,}$/) }).strict().optional(),
             kick: z.object({ integrationId: z.string().min(1), broadcasterUserId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict().optional().describe('Own-channel chat only. Use the selected integration id and its trusted metadata.broadcasterUserId from list_integrations.'),
@@ -1193,7 +1220,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
           .describe('Brand/niche tag for per-play engagement rollups (auto-registers)'),
       }).strict(),
     },
-    async ({ content, platforms, accountIds, collection, allAccounts, scheduledAt, mediaUrls, thread, firstComment, dmFunnel, platformData, brand }, extra) =>
+    async ({ content, platforms, accountIds, collection, allAccounts, scheduledAt, mediaUrls, thread, firstComment, dmFunnel, labels, platformData, brand }, extra) =>
       toContent(
         await api(extra).post('/api/posts', {
           content,
@@ -1206,10 +1233,55 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
           thread,
           firstComment,
           dmFunnel,
+          labels,
           platformData,
           brand,
         })
       )
+  );
+
+  server.registerTool(
+    'check_post',
+    {
+      title: 'Check a post before creating it',
+      description:
+        'Check a post BEFORE creating it. Read-only: nothing is saved or sent. Returns warnings for reach rules: a link in an X post (put it in the first reply), the same text or the same media going to several accounts or already used on another one, an Instagram trial reel that is not exactly one video, accounts that are not connected, and in some workspaces an Instagram video that is not a trial reel. Media is matched by URL, so a re-uploaded copy of a file is not detected. schedule_post runs the same checks and returns them as warnings.',
+      inputSchema: {
+        content: z.string().optional().describe('Draft text.'),
+        mediaUrls: z.array(z.string()).optional().describe('Draft media URLs.'),
+        accountIds: z.array(z.string()).optional().describe('Target accounts (`id` from list_integrations, or `integration_id` from list_accounts). Send this or platforms.'),
+        platforms: z.array(z.string()).optional().describe('Provider keys; checks every connected account on them.'),
+        platformData: z.record(z.unknown()).optional().describe('Same instagram and twitter blocks as schedule_post.'),
+        postId: z.string().optional().describe('When re-checking an existing post, its id, so it is not compared with itself.'),
+      },
+    },
+    async (args, extra) => toContent(await api(extra).post('/api/posts/check', args))
+  );
+
+  server.registerTool(
+    'create_trial_batch',
+    {
+      title: 'Create a batch of Instagram trial reels',
+      description:
+        'Test hooks on Instagram: one video and up to 5 hook captions become that many posts on ONE connected Instagram account, each a Trial Reel (isTrialReel=true) with variantChanges=["hook"] and a shared variantOf. With scheduledAt they are scheduled from that time (perDay a day, hoursBetween apart; perRound posts per round, then restDaysBetweenRounds empty days). Without scheduledAt they are created as drafts only. Instagram has no API to graduate a trial reel: keep MANUAL to graduate in the Instagram app, or send trialGraduation=SS_PERFORMANCE for automatic runs. If one post is refused the batch stops and lists what already exists, so check list_posts before retrying: calling twice makes duplicates.',
+      inputSchema: {
+        accountId: z.string().min(1).describe('The connected Instagram account (`id` from list_integrations, or `integration_id` from list_accounts).'),
+        videoUrl: z.string().url().describe('publicUrl of the one video.'),
+        hooks: z.array(z.string().min(1)).min(1).max(5).describe('One caption hook per post, 1 to 5, all different.'),
+        caption: z.string().optional().describe('Optional text placed under every hook.'),
+        scheduledAt: z.string().optional().describe('First post time, ISO 8601 with Z or an offset. Omit for drafts.'),
+        perRound: z.number().int().min(1).max(5).optional().describe('Posts per round. Default 5.'),
+        perDay: z.number().int().min(1).max(5).optional().describe('Posts per day. Default 2.'),
+        hoursBetween: z.number().min(1).max(12).optional().describe('Hours between posts of one day. Default 6.'),
+        restDaysBetweenRounds: z.number().int().min(0).max(14).optional().describe('Empty days between rounds. Default 2.'),
+        trialGraduation: z.enum(['MANUAL', 'SS_PERFORMANCE']).optional().describe('Default MANUAL.'),
+        variantOf: z.string().max(120).optional().describe('Post id of the original video. Default: a new batch id.'),
+        testMeta: z.record(z.unknown()).optional().describe('Test attribution; variant H1..H5 is set per post.'),
+        brand: z.string().max(60).optional().describe('Brand tag.'),
+        createdBy: z.string().optional().describe('Required agent or lane name in protected workspaces.'),
+      },
+    },
+    async (args, extra) => toContent(await api(extra).post('/api/posts/trial-batch', args))
   );
 
   server.registerTool(
@@ -1240,9 +1312,10 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
         draft: z.literal(true).optional().describe('true: unschedule it and keep it as a draft'),
         content: z.string().optional().describe('Replacement text/caption'),
         mediaUrls: z.array(z.string().min(1)).optional().describe('Replacement media list ([] removes all media)'),
-        accountIds: z.array(z.string().min(1)).min(1).optional().describe('Replacement target account ids from list_integrations'),
+        accountIds: z.array(z.string().min(1)).min(1).optional().describe('Replacement target account ids (`id` from list_integrations, or `integration_id` from list_accounts)'),
         firstComment: firstCommentInput.nullable().optional().describe('Replacement first comment (same shape as schedule_post). null or "" removes it.'),
         dmFunnel: dmFunnelInput.nullable().optional().describe('Add or edit the post\'s Instagram DM funnel (same shape as schedule_post dmFunnel); null pauses it. Works on published posts too (live at once).'),
+        labels: labelsInput.nullable().optional().describe('Replaces the post labels (same shape as schedule_post labels); null removes them. Works on any post state.'),
       }).strict(),
     },
     async ({ postId, ...changes }, extra) =>
@@ -1530,9 +1603,14 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
       inputSchema: {
         article_id: articleIdSchema.describe('Published article id'),
         ...articleEditableFields,
+        referenceUrls: z
+          .array(z.string().url().max(2000))
+          .max(5)
+          .optional()
+          .describe('Optional, up to 5 public https pages that back facts in the edited text'),
       },
     },
-    async ({ article_id, expectedUpdatedAt, title, excerpt, bodyMarkdown, tags }, extra) =>
+    async ({ article_id, expectedUpdatedAt, title, excerpt, bodyMarkdown, tags, referenceUrls }, extra) =>
       toContent(
         await requestWithMcpHeader(apiFor(extra), 'PATCH', `/api/articles/${encodeURIComponent(article_id)}`, {
           expectedUpdatedAt,
@@ -1540,6 +1618,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
           excerpt,
           bodyMarkdown,
           tags,
+          ...(referenceUrls?.length ? { referenceUrls } : {}),
         })
       )
   );
@@ -1628,7 +1707,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
         'ORG-WIDE (no `repo`): mode "AUTO" posts without approval (needs a publish-capable token), "APPROVE" keeps each draft in the approvals rail; enabled, tone, dailyLimit, postMode, digest schedule, repoFilter, branchFilter. ' +
         'PER REPO (pass `repo` = "owner/name", a repo already connected): routeTo "accounts" + accountIds (integration ids from list_integrations) or routeTo "collection" + collectionId (from build_in_public_status targets:true) picks where THAT repo posts; routeTo "none" puts the repo back on the org-wide behavior. ' +
         'Also per repo: cadence ("merge" = a draft for every change, "daily" or "weekly" = one roll-up post), approval ("APPROVE" = drafts for review, the default; "AUTO" = scheduled at the best time, needs a publish-capable token), sources (any of prs, releases, tags, pushes), ignoreBots, ignoreChores, voice (a short note on how the posts should sound), linkUrl (shortened and click-tracked), dayOfWeek and hourUtc for the roll-up, branch. ' +
-        'A newly routed repo defaults to approval APPROVE, cadence weekly, sources prs + releases. Existing repos with no route keep working exactly as before. Only the fields you pass change. Returns the saved settings. Read the current state with build_in_public_status.',
+        'A newly routed repo follows the workspace approval mode, with cadence weekly, sources prs + releases. Existing repos with no route keep working exactly as before. Only the fields you pass change. Returns the saved settings. Read the current state with build_in_public_status.',
       inputSchema: {
         mode: z.enum(['AUTO', 'APPROVE']).optional().describe('Org-wide. AUTO = post without approval; APPROVE = approval rail'),
         enabled: z.boolean().optional(),
@@ -1646,7 +1725,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
         accountIds: z.array(z.string()).optional().describe('Per repo: integration ids (from list_integrations) when routeTo is accounts.'),
         collectionId: z.string().optional().describe('Per repo: collection id (from build_in_public_status targets:true) when routeTo is collection.'),
         cadence: z.enum(['merge', 'daily', 'weekly']).optional().describe('Per repo: merge = a draft for every change, daily or weekly = one roll-up post.'),
-        approval: z.enum(['APPROVE', 'AUTO']).optional().describe('Per repo: APPROVE = drafts wait for review (default); AUTO = scheduled at the best time.'),
+        approval: z.enum(['APPROVE', 'AUTO']).optional().describe('Per repo: APPROVE = drafts wait for review; AUTO = scheduled at the best time. Omit to follow the workspace mode.'),
         sources: z.array(z.enum(['prs', 'releases', 'tags', 'pushes'])).optional().describe('Per repo: what counts as news. Default prs + releases.'),
         ignoreBots: z.boolean().optional().describe('Per repo: skip changes made by bots (default true).'),
         ignoreChores: z.boolean().optional().describe('Per repo: skip chore and housekeeping changes (default true).'),
@@ -1852,7 +1931,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
       description:
         'Call prompt_suggest first and base the prompt on the top result. Generate a FINISHED, PUBLISHABLE vertical (9:16) short video with an AI video model (three engines: loop, realism, fast) and get back a hosted mp4 publicUrl. The provider clip becomes a muted ShortSpec scene. The server adds the configured voiceover, burns word-timed karaoke captions, and returns the ffmpeg-assembled result. Pass video.publicUrl into schedule_post mediaUrls (tiktok/instagram/youtube). Always disclose the generated visual as AI-generated when you post it.\n\n' +
         'Pick a genre, each one exists because of ONE retention mechanic:\n' +
-        '- "asmr_loop": a hyper-tactile satisfying clip cut as a SEAMLESS LOOP (last frame === first frame), which gets rewatched 3-5x per viewer. REQUIRES imageUrl (the start frame it loops back to) and the loop engine. Single unbroken shot, no cuts.\n' +
+        '- "asmr_loop": a hyper-tactile satisfying clip cut as a looping clip (last frame === first frame), which gets rewatched 3-5x per viewer. REQUIRES imageUrl (the start frame it loops back to) and the loop engine. Single unbroken shot, no cuts.\n' +
         '- "what_if": an absurd premise filmed as a dead-serious documentary. The tension between the two IS the hook. The realism engine by default (2 credits); the fast engine is the cheap explicit override.\n' +
         '- "pov_historical": first-person POV of a historical/disaster moment. Stakes plus a TIMER in the first line ("you have 10 minutes"). Photorealism is the hook.\n' +
         '- "character_series": a recurring character held visually identical across episodes. Pass referenceImageUrls (up to 3) of the character, that is what stops them drifting, and consistency is the entire moat of this format.\n\n' +
@@ -1877,7 +1956,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
           .max(3)
           .optional()
           .describe('Up to 3 hosted character/product images (prepare_media_upload). Holds character_series consistent.'),
-        provider: z.enum(['loop', 'realism', 'fast', 'veo', 'grok', 'kling']).optional().describe('Override per-genre routing with loop, realism or fast. The loop engine is required for seamless loops; the realism engine is the default for what_if/pov_historical; the fast engine is a cheap explicit-override option.'),
+        provider: z.enum(['loop', 'realism', 'fast', 'veo', 'grok', 'kling']).optional().describe('Override per-genre routing with loop, realism or fast. The loop engine is required for looping clips; the realism engine is the default for what_if/pov_historical; the fast engine is a cheap explicit-override option.'),
         refine: z.boolean().optional().describe('Run the LLM critique pass over the built prompt. Default true.'),
         subject: z.string().optional(),
         setting: z.string().optional(),
@@ -2025,7 +2104,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
     {
       title: 'Per-post engagement metrics',
       description:
-        'Per-post engagement metrics (impressions, likes, comments/replies, shares, saves, views, clicks, engagementRate) for one or more post ids, one row per account: a post sent to two accounts of one network returns two rows for that network, each with postTargetId, integrationId, accountName, platformPostId and url. Metrics arrive via a periodic platform sync, so very recent posts may be empty until the next cycle. Use get_engagement_summary for the org-wide aggregate.',
+        'Per-post engagement metrics (impressions, likes, comments/replies, shares, saves, views, clicks, engagementRate) for one or more post ids, one row per account: a post sent to two accounts of one network returns two rows for that network, each with postTargetId, integrationId, accountName, platformPostId and url. Metrics arrive via a periodic platform sync, so very recent posts may be empty until the next cycle. Use get_engagement_summary for the org-wide aggregate. An Instagram trial reel also carries trial: the flag "trial, not graduated" (as recorded at post time; Instagram reports no graduation status) and the 48 hour numbers per account.',
       inputSchema: {
         post_ids: z.array(z.string()).min(1).max(20).describe('TimeToPost post ids'),
       },
@@ -2076,9 +2155,8 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
       title: 'Build-in-Public: connection status',
       description:
         "READ-ONLY status of the org's Build-in-Public GitHub connection. Returns { configured " +
-        '(server has a GitHub OAuth app), connected (user completed the authorize flow), ' +
-        'githubLogin, connectedAt, mode (APPROVE = human approves every draft, the default; AUTO = ' +
-        'drafts post unattended), enabled, dailyLimit, postMode ("per-pr" or "digest"), ' +
+        '(server has a GitHub OAuth app), connected (user completed the authorize flow), ' +        'githubLogin, connectedAt, mode (AUTO = posts go out on their own, the default for new workspaces; a draft with no clear ' +
+        'account, a repeat or a broken link waits for approval. APPROVE = a human approves every draft), enabled, dailyLimit, postMode ("per-pr" or "digest"), ' +
         'digestFrequency, digestDayOfWeek, digestHourUtc, maxPostsPerWeek, nextDigestAt, ' +
         'lastDigestAt, pendingDigestCount, defaultBranch, repos: [{ fullName, branch, webhookRegistered, ' +
         'isWebhookActive, lastWebhookAt, route: { routed, kind ("accounts" | "collection" | null), targets ' +
@@ -2295,7 +2373,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
         'Set the standing AutoSEO configuration for a connected site: approved topics/content pillars, ' +
         'publish cadence, backlink targets to weave into generated posts as outbound links, an image ' +
         'style for generated art, the approval mode, and the blog->social repurpose setting. approvalMode ' +
-        '"draft" (default) routes every generated post into the pending-approval queue; "auto" publishes ' +
+        '"draft" routes every generated post into the pending-approval queue; "auto" (the default on a first setup with a publish-capable token) publishes ' +
         'every article that passes the automated checks on cadence with no human click (needs a publish-capable ' +
         'token; a draft-only token gets 403). The response echoes `effective.approvalMode` (what the runner ' +
         'will really do) and a `notice` if a clamp overrode the request. To flip many sites at once use ' +
@@ -2306,6 +2384,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
         'to just one (default both once enabled). publicBaseUrl is the reader-facing article base ' +
         '(e.g. "https://imperio-app.com/blog") for ANY connector, canonical URL and JSON-LD use it, and ' +
         'git_pr social announcements need it so they never link a GitHub PR. Webhook write endpoints ' +
+        '(/autoseo-publish) must never be used as publicBaseUrl. publisherName/publisherUrl/authorName/' +
         '(/autoseo-publish) must never be used as publicBaseUrl. blogBasePath is where articles live: a ' +
         'path such as /blog or /resources/guides, or a full https URL such as https://blog.example.com. ' +
         'Omit it to leave the current value; pass null or "" to use the default /blog. ' +
@@ -2493,10 +2572,9 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
         'ONE-CLICK AutoSEO onboarding, "auto do the thing". For a connected site (siteId from ' +
         'autoseo_connect_site / autoseo_list_sites), this single call replaces the manual ' +
         'autoseo_propose_topics → autoseo_configure sequence: it (a) runs the topic-proposal engine to ' +
-        'derive question-shaped topics/pillars for the site, (b) saves them into the site config with ' +
-        'safe defaults for anything the user has not already set, weekly cadence, "illustration" ' +
-        'image style, and approvalMode "draft" (the human approval gate; auto-configure NEVER opts a ' +
-        'user into unattended publishing), and (c) if generateFirst is true, also queues the first ' +
+        'derive question-shaped topics/pillars for the site, (b) saves them into the site config with ' +        'defaults for anything the user has not already set, weekly cadence, "illustration" ' +
+        'image style, and approvalMode ("auto" on a first setup with a publish-capable token, so articles ' +
+        'that pass the automated checks publish on their own; "draft" otherwise), and (c) if generateFirst is true, also queues the first ' +
         'article on the top proposed topic as a PENDING draft awaiting human approval (counts against ' +
         'the plan\'s monthly article quota; omit it to configure without generating). Existing ' +
         'deliberate settings are preserved: user-typed pillars stay first with proposed topics appended ' +
@@ -2954,7 +3032,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
     {
       title: 'Reach summary',
       description:
-        "Reach overview for the active workspace: the views -> clicks -> landed -> signups -> paid funnel with its biggest drop, and one row per connected account (views, engagement rate, trend, sync errors, disconnected accounts). A funnel step is null when nothing measures it (never estimated). Use reach_list_posts for the posts and reach_hints for what to do next. On a plan without Reach the answer is {locked: true}.",
+        "Reach overview for the active workspace: the views -> clicks -> landed -> signups -> paid funnel with its biggest drop, and one row per connected account (views, engagement rate, trend, sync errors, disconnected accounts). `series` has totals per daily series (posts, views, medianViews, saves, shares, clicks). A funnel step is null when nothing measures it (never estimated). Use reach_list_posts for the posts and reach_hints for what to do next. On a plan without Reach the answer is {locked: true}.",
       inputSchema: { range: reachRange },
     },
     async ({ range }, extra) =>
@@ -2966,6 +3044,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
         funnelSource: j.funnelSource ?? null,
         trackingSetUp: j.trackingSetUp,
         accounts: j.accounts,
+        series: j.series ?? [],
         disconnected: j.disconnected,
         truncated: j.truncated ?? false,
       }))
@@ -2976,7 +3055,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
     {
       title: 'Reach posts',
       description:
-        "Published posts in the window, most viewed first, each with views per network, engagement rate and its own funnel (clicks, landed, signups, paid from tracked links; null when the post has no tracked link). `counting: true` means the post is younger than 48 hours and its numbers are still moving. On a plan without Reach the answer is {locked: true}.",
+        "Published posts in the window, most viewed first, each with views per network, engagement rate, seriesId and seriesName when it belongs to a daily series, and its own funnel (clicks, landed, signups, paid from tracked links; null when the post has no tracked link). `counting: true` means the post is younger than 48 hours and its numbers are still moving. On a plan without Reach the answer is {locked: true}.",
       inputSchema: { range: reachRange, limit: z.number().int().min(1).max(50).optional().describe('How many posts. Default 20, at most 50.') },
     },
     async ({ range, limit }, extra) =>
@@ -3277,6 +3356,71 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
   );
 
   server.registerTool(
+    'research_app',
+    {
+      title: 'Research app',
+      description:
+        'Research a working app from its public App Store page and get X drafts back, one per format: snapshot (one post, number first, link in reply 1), teardown (thread: hook, facts, one CTA), studio (the developer and how many apps they run, only when they have 3 or more) and deck (6 card texts to design, swipe-file style). Uses only App Store facts (ratings, price, release and update dates, languages, developer apps). Revenue appears only when you pass revenue with its source. Pass draft_account (an X draft account slug or id) to save the drafts there; draft accounts never schedule or publish. Without it nothing is saved.',
+      inputSchema: {
+        app: z.string().min(1).describe('App Store link (apps.apple.com/...id123), the numeric id, or the app name.'),
+        country: z.string().length(2).optional().describe('Two-letter store country. Default us.'),
+        voice: z.enum(['brand', 'founder']).optional().describe('brand = a company account (we), founder = a person (I). Default brand.'),
+        formats: z.array(z.enum(['snapshot', 'teardown', 'studio', 'deck'])).min(1).optional().describe('Default all four.'),
+        revenue: z.object({ monthly: z.number().positive(), source: z.string().min(1) }).optional().describe('Optional revenue figure with its source. Never estimated by the tool.'),
+        cta_url: z.string().optional().describe('Tracked short link for the CTA tweet. Optional.'),
+        draft_account: z.string().optional().describe('X draft account slug or id (e.g. ps-timetopostapp-x) to save the drafts into.'),
+        test_id: z.string().max(120).optional().describe('Test id stored on each saved draft.'),
+        source_url: z.string().optional().describe('Source link stored on each saved draft. Default the App Store link.'),
+        strategy_ref: z.string().max(60).optional().describe('Strategy registry id, e.g. S079.'),
+        brand: z.string().max(60).optional().describe('Brand stored on each saved draft.'),
+      },
+    },
+    async ({ app, country, voice, formats, revenue, cta_url, draft_account, test_id, source_url, strategy_ref, brand }, extra) =>
+      toContent(
+        await api(extra).post('/api/app-research', { app, country, voice, formats, revenue, ctaUrl: cta_url, draftAccount: draft_account, testId: test_id, sourceUrl: source_url, strategyRef: strategy_ref, brand })
+      )
+  );
+
+  server.registerTool(
+    'analyze_app_strategy',
+    {
+      title: 'Analyze App Strategy',
+      description: 'Review up to three public app pages and return evidence excerpts, source links, tactics to test and an editorial brief. Reports only what the supplied pages show. Requires Reach. Saves no draft or published content.',
+      inputSchema: {
+        urls: z.array(z.string().min(1).max(2000)).min(1).max(3).describe('One public app site or store URL, and up to two supporting public pages.'),
+      },
+    },
+    async ({ urls }, extra) => toContent(await api(extra).post('/api/analytics/reach-lab/app-strategy', { urls }))
+  );
+  server.registerTool(
+    'copy_app_strategy',
+    {
+      title: 'Copy App Strategy',
+      description: 'Adapt one observation from analyze_app_strategy into an original draft and Reach test for your product. Rechecks the public evidence first. The draft always waits for approval. Supply a destination URL for click tracking. Each call creates a new test.',
+      inputSchema: {
+        source_url: z.string().min(1).max(2000).describe('The exact submittedUrl field of the chosen observation returned by analyze_app_strategy.'),
+        evidence_id: z.string().regex(/^[a-f0-9]{24}$/).describe('The id of the chosen observation returned by analyze_app_strategy.'),
+        product: z.string().max(80).optional().describe('Workspace product slug from list_clone_products.'),
+        product_notes: z.string().max(1500).optional().describe('Facts we may use about the target product and its audience. Use this when the product has no workspace profile.'),
+        network: z.string().max(40).optional().describe('Text network to draft for. Defaults to twitter.'),
+        destination_url: z.string().max(2000).optional().describe('Optional destination for the draft’s tracked link.'),
+        account_ids: z.array(z.string().min(1).max(63)).max(5).optional().describe('Optional integration ids from list_integrations for the chosen network.'),
+      },
+    },
+    async ({ source_url, evidence_id, product, product_notes, network, destination_url, account_ids }, extra) => toContent(
+      await api(extra).post('/api/analytics/reach-lab/app-strategy/draft', {
+        sourceUrl: source_url,
+        evidenceId: evidence_id,
+        product,
+        productNotes: product_notes,
+        network,
+        destinationUrl: destination_url,
+        accountIds: account_ids,
+      })
+    )
+  );
+
+  server.registerTool(
     'create_video_spinoff',
     {
       title: 'Create video spin-off',
@@ -3429,7 +3573,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
     {
       title: 'Test results',
       description:
-        "Results of one test: per variant the text, state, post link, views, engagement rate, and clicks, signups and paid from its tracked link (null when the variant has no tracked link). `counting: true` = published under 48 hours ago. `suggestion` names the variant that is strictly ahead on the deepest step with data (paid, then signups, clicks, views, engagement), or explains why there is no winner yet. On a plan without Reach the answer is {locked: true}.",
+        "Results of one test: per variant the text, state, post link, views, engagement rate, and clicks, signups and paid from its tracked link (null when the variant has no tracked link). `counting: true` = published under 48 hours ago. A variant whose post was tagged with testMeta (tag_post_test) also carries model, provider, costUsd and costPerViewUsd. `suggestion` names the variant that is strictly ahead on the deepest step with data (paid, then signups, clicks, views, engagement), or explains why there is no winner yet. On a plan without Reach the answer is {locked: true}.",
       inputSchema: { test_id: z.string().min(1).describe('Test id from list_tests or create_test_from_url.') },
     },
     async ({ test_id }, extra) => toContent(await api(extra).get(`/api/analytics/reach-lab/tests/${encodeURIComponent(test_id)}`))
@@ -3461,6 +3605,9 @@ export const TOOL_NAMES = [
   'add_reaction_clip',
   'create_reaction_video',
   'get_reaction_video',
+  'research_app',
+  'analyze_app_strategy',
+  'copy_app_strategy',
   'reach_summary',
   'reach_list_posts',
   'reach_get_post',
@@ -3522,6 +3669,8 @@ export const TOOL_NAMES = [
   'delete_custom_field_def',
   'set_bio_link',
   'schedule_post',
+  'check_post',
+  'create_trial_batch',
   'publish_post',
   'update_post',
   'cancel_post',

@@ -1,20 +1,20 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.MelMayssonOwen/timetopost-mcp",
-  "description": "Official TimeToPost MCP: schedule posts to 17 social networks, run an SEO blog, read analytics.",
+  "description": "Official TimeToPost MCP: schedule posts to 20 social networks, run an SEO blog, read analytics.",
   "title": "TimeToPost",
   "repository": {
     "url": "https://github.com/MelMayssonOwen/timetopost-mcp",
     "source": "github"
   },
-  "version": "0.5.0",
+  "version": "0.5.1",
   "websiteUrl": "https://go.timetopost.co/registry",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "timetopost-mcp",
-      "version": "0.5.0",
+      "version": "0.5.1",
       "transport": {
         "type": "stdio"
       },
@@ -28,7 +28,7 @@
         },
         {
           "name": "TIMETOPOST_API_TOKEN",
-          "description": "Personal API token \u2014 create one at timetopost.co \u2192 Settings \u2192 API",
+          "description": "Personal API token. Create one at timetopost.co → Settings → Apps & API",
           "format": "string",
           "isRequired": true,
           "isSecret": true

@@ -11,10 +11,9 @@
  *   TIMETOPOST_API_TOKEN  TimeToPost JWT for the user (required)
  *   TIMETOPOST_ORG_ID     optional org override sent as x-ttp-org
  */
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { TimeToPostApi } from './api.js';
-import { registerTools, WRITING_STYLE_GUIDELINE } from './tools.js';
+import { createServer } from './server.js';
 
 const API_URL = process.env.TIMETOPOST_API_URL || 'https://api.timetopost.co';
 const TOKEN = process.env.TIMETOPOST_API_TOKEN || '';
@@ -25,12 +24,7 @@ async function main() {
     console.error('TIMETOPOST_API_TOKEN is required for the stdio server.');
     process.exit(1);
   }
-  const server = new McpServer(
-    { name: 'timetopost', version: '0.1.0' },
-    { instructions: WRITING_STYLE_GUIDELINE }
-  );
-  const api = new TimeToPostApi(API_URL, TOKEN, ORG_ID);
-  registerTools(server, () => api);
+  const server = createServer(new TimeToPostApi(API_URL, TOKEN, ORG_ID));
 
   const transport = new StdioServerTransport();
   await server.connect(transport);

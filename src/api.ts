@@ -16,14 +16,22 @@ export class TimeToPostApi {
     private readonly orgId?: string
   ) {}
 
+  /** A new immutable client keeps concurrent tool calls in their own workspace. */
+  withOrganization(orgId: string): TimeToPostApi {
+    if (this.orgId && this.orgId !== orgId) throw new Error('Workspace lookup did not match the requested organization.');
+    return new TimeToPostApi(this.baseUrl, this.token, orgId);
+  }
+
   private async request(
     method: string,
     path: string,
     body?: unknown,
-    extraHeaders: Record<string, string> = {}
+    extraHeaders: Record<string, string> = {},
+    signal?: AbortSignal
   ): Promise<ApiResult> {
     const res = await fetch(`${this.baseUrl}${path}`, {
       method,
+      signal,
       headers: {
         Authorization: `Bearer ${this.token}`,
         ...(this.orgId ? { 'x-ttp-org': this.orgId } : {}),
@@ -42,8 +50,8 @@ export class TimeToPostApi {
     return { ok: res.ok, status: res.status, data };
   }
 
-  get(path: string) {
-    return this.request('GET', path);
+  get(path: string, signal?: AbortSignal) {
+    return this.request('GET', path, undefined, {}, signal);
   }
   post(path: string, body?: unknown) {
     return this.request('POST', path, body);
