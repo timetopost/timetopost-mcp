@@ -1,8 +1,8 @@
 {
   "name": "timetopost-mcp",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "mcpName": "io.github.MelMayssonOwen/timetopost-mcp",
-  "description": "Official MCP server for TimeToPost. AI agents schedule and publish to 17 social networks, manage approval-gated drafts, read analytics and run AutoSEO workflows.",
+  "description": "Official MCP server for TimeToPost. AI agents schedule and publish to 20 social networks, manage approval-gated drafts, read analytics and run AutoSEO workflows.",
   "type": "module",
   "license": "MIT",
   "homepage": "https://go.timetopost.co/npm",
@@ -37,6 +37,7 @@
     "build": "tsc",
     "start": "node dist/src/index.js",
     "dev": "tsx src/index.ts",
+    "test": "tsc && node --test dist/test/unit.test.js",
     "test:smoke": "tsx test/smoke.ts",
     "prepublishOnly": "npm run build",
     "test:kick": "tsx test/kick.ts"

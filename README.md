@@ -6,7 +6,7 @@
 [Model Context Protocol](https://modelcontextprotocol.io) server for
 [TimeToPost](https://go.timetopost.co/github). Connect it to Claude, Cursor, VS Code,
 Windsurf, ChatGPT or any MCP client and your agent can write drafts, queue them
-in an approval inbox, schedule or publish posts to 17 networks, pick the best
+in an approval inbox, schedule or publish posts to 20 networks, pick the best
 time to post from your own engagement history, read analytics, upload media,
 generate short videos and run AutoSEO blog workflows. Hosted, OAuth sign-in, no
 API key to copy.
@@ -16,17 +16,21 @@ TikTok, Threads, Bluesky, Mastodon and more), schedule posts from an AI
 assistant, or give an autonomous agent a safe publishing path where a human
 approves before anything goes live.
 
-Supported networks (17): Instagram, X, Bluesky, Mastodon, Pixelfed, Telegram, Tumblr, WordPress, Ghost, DEV, Write.as, Whop, Buttondown, TikTok, LinkedIn, Threads and YouTube.
-Coming soon: Nostr, Pinterest, Listmonk, Discord, Slack, Lemmy, Dribbble, Kick, Twitch and Farcaster.
+Supported networks (20): Instagram, X, Bluesky, Mastodon, Pixelfed, Telegram, Tumblr, WordPress, Ghost, DEV, Write.as, Whop, Buttondown, TikTok, LinkedIn, Threads, YouTube, Nostr, Listmonk and Lemmy.
+Coming soon: Pinterest, Discord, Slack, Dribbble, Kick, Twitch and Farcaster.
 The current list is always at https://go.timetopost.co/github-networks
 
 Mirror posting: post on X and it is mirrored to your other connected networks.
 
-The hosted server exposes 126 tools; the npm/stdio package (0.5.0) exposes 118 of them.
+The hosted server exposes 131 core tools; the npm/stdio package (0.5.1) registers 123 of them. Additional feature-gated tools depend on the workspace.
 Call `get_capabilities` for what your workspace can use.
 
 - Hosted MCP endpoint: **https://api.timetopost.co/mcp**
 - Public setup and tool documentation: **[TimeToPost MCP docs](https://go.timetopost.co/github-docs)**
+
+## Which organization
+
+Call `whoami` before the first write and confirm the intended organization. Each write checks its workspace before dispatch and binds that tool call to the same organization. Concurrent calls stay separate. If the workspace cannot be confirmed, no action is sent. Write results include the organization used. `TIMETOPOST_ORG_ID` provides an explicit override when the token allows it.
 
 ## Recommended setup: hosted server with OAuth
 
